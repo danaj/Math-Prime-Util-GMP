@@ -52,14 +52,17 @@
 #define NLA_EXTRA_COLUMNS 64UL
 #define NLA_MAX_ATTEMPTS 100U
 
-/* Packing pays for its conversion at about 1024 active rows and is fastest
- * across the matrix sizes SIQS commonly reaches.  By roughly 40K columns the
- * input's column layout is faster.  A round 32K crossover avoids a second
- * packed format.  On the measured SIQS workloads near this crossover,
- * subsecond linear-algebra differences are immaterial next to the sieving
- * time; the upper cutoff also keeps the representation and kernels simple. */
+/* Measured serial defaults: unpacked columns generally win on x86, while
+ * packing helps ARM through roughly 18K columns. */
 #define NLA_PACK_MIN_ROWS 1024UL
-#define NLA_PACK_MAX_COLS 32768UL
+#ifndef NLA_PACK_MAX_COLS
+#if !defined(_M_ARM64EC) && (defined(__i386__) || defined(__x86_64__) || \
+                            defined(_M_IX86) || defined(_M_X64))
+#define NLA_PACK_MAX_COLS 0UL
+#else
+#define NLA_PACK_MAX_COLS 18432UL
+#endif
+#endif
 #define NLA_POST_ROWS 48U
 #define NLA_PACKED_DENSE_ROWS 64U
 #define NLA_DENSE_PANEL_BITS 8U
@@ -77,6 +80,8 @@ typedef struct {
 
 typedef struct {
   const la_col_t *cols;
+  la_col_t *owned_cols;
+  uint32_t *owned_entries;
   unsigned long input_rows;
   unsigned long input_dense_rows;
   unsigned long ncols;
@@ -650,6 +655,40 @@ static int nla_input_dense_bit(const la_col_t *column,
   return (words[row >> 5] & ((uint32_t)1U << (row & 31UL))) != 0;
 }
 
+/* Copy scattered column payloads into traversal order once, keeping the
+ * caller's original columns available for reuse. */
+static void nla_compact_columns(nla_matrix_t *matrix) {
+  size_t entries = 0, position = 0;
+  size_t dense_words = matrix->input_dense_rows / 32U +
+                       (matrix->input_dense_rows % 32U != 0);
+  unsigned long column;
+
+  for (column = 0; column < matrix->ncols; column++) {
+    size_t words;
+    if ((size_t)matrix->cols[column].weight > (size_t)-1 - dense_words)
+      croak("lanczos: compact column size overflow");
+    words = (size_t)matrix->cols[column].weight + dense_words;
+    if (entries > (size_t)-1 - words)
+      croak("lanczos: compact matrix size overflow");
+    entries += words;
+  }
+  matrix->owned_cols = (la_col_t *)nla_malloc(matrix->ncols,
+                                             sizeof(*matrix->owned_cols));
+  matrix->owned_entries = (uint32_t *)nla_malloc(entries,
+                                               sizeof(*matrix->owned_entries));
+  for (column = 0; column < matrix->ncols; column++) {
+    const la_col_t *original = matrix->cols + column;
+    size_t words = (size_t)original->weight + dense_words;
+    matrix->owned_cols[column] = *original;
+    matrix->owned_cols[column].data = matrix->owned_entries + position;
+    if (words != 0)
+      memcpy(matrix->owned_entries + position, original->data,
+             words * sizeof(*matrix->owned_entries));
+    position += words;
+  }
+  matrix->cols = matrix->owned_cols;
+}
+
 static void nla_matrix_init(nla_matrix_t *matrix,
                             unsigned long nrows,
                             unsigned long dense_rows,
@@ -696,11 +735,11 @@ static void nla_matrix_init(nla_matrix_t *matrix,
       active++;
   matrix->active_rows = active;
 
-  /* Small matrices avoid conversion overhead and use the input columns.  The
-   * second test also guarantees that packed matrix-vector kernels always have
-   * at least 64 iteration rows for their fixed-size dense operations. */
+  /* Small matrices avoid row packing. The active-row test also guarantees
+   * at least 64 iteration rows for the packed dense operations. */
   if (active < NLA_PACK_MIN_ROWS || active <= post_rows + 64U ||
       ncols > NLA_PACK_MAX_COLS) {
+    nla_compact_columns(matrix);
     free(counts);
     return;
   }
@@ -795,6 +834,8 @@ static void nla_matrix_init(nla_matrix_t *matrix,
 }
 
 static void nla_matrix_clear(nla_matrix_t *matrix) {
+  free(matrix->owned_entries);
+  free(matrix->owned_cols);
   free(matrix->row_columns);
   free(matrix->row_offsets);
   free(matrix->dense_bits);
@@ -996,7 +1037,13 @@ static void nla_matrix_mul(const nla_matrix_t *matrix,
                               data + weight : NULL;
       uint64_t value = input[column];
       unsigned long i, row;
-      for (i = 0; i < weight; i++)
+      for (i = 0; weight - i >= 4U; i += 4U) {
+        output[data[i]] ^= value;
+        output[data[i + 1U]] ^= value;
+        output[data[i + 2U]] ^= value;
+        output[data[i + 3U]] ^= value;
+      }
+      for (; i < weight; i++)
         output[data[i]] ^= value;
       for (row = 0; row < input_dense_rows; row++)
         if (dense[row >> 5] & ((uint32_t)1U << (row & 31UL)))
@@ -1070,6 +1117,12 @@ static void nla_matrix_mul_transpose(const nla_matrix_t *matrix,
     size_t i = row_offsets[sparse_row];
     size_t end = row_offsets[sparse_row + 1U];
     uint64_t value = input[dense_rows + sparse_row];
+    for (; end - i >= 4U; i += 4U) {
+      output[row_columns[i]] ^= value;
+      output[row_columns[i + 1U]] ^= value;
+      output[row_columns[i + 2U]] ^= value;
+      output[row_columns[i + 3U]] ^= value;
+    }
     for (; i < end; i++)
       output[row_columns[i]] ^= value;
   }

@@ -570,14 +570,14 @@ static const siqs_policy_band_t siqs_policy_bands[] = {
     SIQS_POLICY_RAMP(0.4038, 0.3040, 401, 430),              /* M */
     SIQS_POLICY_RATIO(0.15231778066, -51, -1, 50),           /* M ratio */
     SIQS_POLICY_LINEAR(0.18, 0.0003, 150), 0.0, 0 },         /* sieve-e */
-  /* Untuned q13 continuation: retain 40% of the previous M curve. */
+  /* Match the shorter 2LP interval screened in standalone at 431, 460, and 500 bits. */
   { "two_lp_q13_vhigh", 431, 512,
     2, 13, 12, 0, 0,
     SIQS_POLICY_RAMP(416.0, 512.0, 431, 512),                /* K_L     */
     SIQS_POLICY_RAMP(1024.0, 1536.0, 431, 512),              /* K_R     */
     16, 384, 160, 96, 0, 0,
     SIQS_POLICY_LINEAR(0.31926, -0.000248, 431),             /* FB */
-    SIQS_POLICY_RAMP(0.3032, 0.2384, 431, 512),              /* M */
+    SIQS_POLICY_RAMP(0.2274, 0.1788, 431, 512),              /* M */
     SIQS_POLICY_RATIO(0.15231778066, -81, -1, 50),           /* M ratio */
     SIQS_POLICY_LINEAR(0.18, 0.0003, 150), 0.0, 0 }          /* sieve-e */
 };
@@ -1229,13 +1229,18 @@ static uint32_t siqs_sqrtmod_u32(uint32_t n, uint32_t p) {
   return x;
 }
 
+/* Only called with nonzero Gray-code indices. */
 static uint32_t siqs_ctz32(uint32_t n) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_ctz(n);
+#else
   uint32_t c = 0;
   while (!(n & 1U)) {
     n >>= 1;
     c++;
   }
   return c;
+#endif
 }
 
 /*----------------------------------------------------------------------------

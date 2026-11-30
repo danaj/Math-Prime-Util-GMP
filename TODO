@@ -125,12 +125,6 @@ For new functions:
     = (--) zeta is much slower than MPFR (10x and worse exponent)
     =      harmreal, riemannr, prime_count_lower, prime_count_upper
 
-- tinyqs needs a destroy to clear all the init vars
-
-- clean up dependencies links.  We now have to include *every* C file to
-  compile SIMPQS standalone.  Completely unnecessary, but some utility
-  functions are pulling in other things.
-
 - add sumliouville
   almost_prime_count(k,n)
   nth_almost_prime(k,n)
@@ -197,8 +191,17 @@ For new functions:
   similar, so call sites can validate all string inputs before initializing
   any mpz_t values and avoid exception-path leaks without verbose boilerplate.
 
-- check overflow in prime iterator / trial division for 32-bit unsigned long.
-
 - real functions should have a settable default precision
 
-- Look into whether returning composites from factor is the right thing to do.
+- factor is ok, but maybe a factor64(uint64_t n) call would be cleaner:
+  optionally skip trial, holf32, squfof62 33-45 bits, tinyecm64 above, siqs FB
+  compare to MPU's factor()
+
+- change standalone ecpp
+  - direct make ecpp, vcert targets.  Poly file selection.
+  - remove old method
+  - update documentation and move to README-ECPP.md
+  - thorough review of vcert
+  - add support for Pari certificsates
+
+- code review of all GMP code
