@@ -50,6 +50,8 @@ our @EXPORT_OK = qw(
                      sieve_twin_primes
                      sieve_prime_cluster
                      sieve_range
+                     sieve_linear_forms
+                     sieve_linear_forms_next
                      next_prime
                      prev_prime
                      surround_primes
@@ -989,6 +991,40 @@ importantly returning small offsets from the start value rather than the
 values themselves.  This can substantially reduce overhead for
 multi-thousand digit numbers.
 
+
+=head2 sieve_linear_forms
+
+  # m in [1,10^6] with m+1, 2m+1, and 3m+1 all prime
+  my @m = sieve_linear_forms(1, 10**6, [[1,1],[2,1],[3,1]]);
+
+  # The first 10 only
+  my @f = sieve_linear_forms(1, "1000000000000000000000000000000",
+                             [[1,1],[2,1],[3,1],[4,1]], 10);
+
+Given a range C<[low, high]> and a reference to an array of C<[a,b]> pairs,
+returns, in ascending order, every C<m> in the range for which C<a*m+b> is
+prime for all of the pairs.  The range endpoints and coefficients may be of
+any size and may be negative; a form is satisfied only when its value is a
+positive prime.  An optional fourth argument gives the maximum number of
+results to return.  At least one form, and no more than 997, must be given.
+
+In scalar context, returns the number of values that would be returned.
+
+A CRT wheel plus bit-table sieve is used.  Form values are BPSW tested, so
+they are proven prime below C<2^64> and probable primes (no counterexamples
+known) above that.  A wide range with many forms may use up to about 1GB
+of memory for the sieve (128MB on 32-bit systems), which is released on return.
+
+=head2 sieve_linear_forms_next
+
+  # OEIS A088250: least m with i*m+1 prime for all i in 1..8
+  say sieve_linear_forms_next(0, [map { [$_,1] } 1..8]);    # 512820
+
+Given C<n> and a list of C<[a,b]> pairs as in L</sieve_linear_forms>, returns
+the smallest C<m E<gt> n> for which every C<a*m+b> is prime.  Returns C<undef>
+if it can be shown that there is none, such as for the inadmissible set
+C<m, m+2, m+4> with C<n E<ge> 3>.  Otherwise the search continues until a
+solution is found, which may take a very long time.
 
 =head2 sieve_twin_primes
 

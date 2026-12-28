@@ -37,6 +37,7 @@
 #include "perfect_powers.h"
 #include "powerfree.h"
 #include "real.h"
+#include "sieve_linear_forms.h"
 #define _GMP_ECM_FACTOR(n, f, b1, ncurves) \
    _GMP_ecm_factor_projective(n, f, b1, 0, ncurves, irand_u64(), get_verbose_level())
 
@@ -225,6 +226,79 @@ static void _gmp_init_fork_tracking(void)
 #else
 #define _gmp_init_fork_tracking() ((void)0)
 #endif
+
+
+/* Read [[a1,b1],[a2,b2],...].  All strings are validated before anything is
+ * allocated, so a bad input leaks nothing.  Free with _lf_free_forms. */
+static linear_form_t* _lf_read_forms(pTHX_ CV* cv, SV* svforms, uint32_t *nforms)
+{
+  AV *av, *pair;
+  SV **svp;
+  const char **str;
+  linear_form_t *forms;
+  UV i, j, n;
+
+  SvGETMAGIC(svforms);
+  if (!SvROK(svforms) || SvTYPE(SvRV(svforms)) != SVt_PVAV)
+    croak("%s: expected array reference", SUBNAME);
+  av = (AV*) SvRV(svforms);
+  n = (UV)(av_len(av) + 1);
+  if (n == 0)
+    croak("%s: at least one [a,b] form is required", SUBNAME);
+  if (n > LF_MAX_FORMS)
+    croak("%s: too many forms", SUBNAME);
+
+  str = (const char**) SvPVX(sv_2mortal(newSV(2 * n * sizeof(char*))));
+  for (i = 0; i < n; i++) {
+    svp = av_fetch(av, i, 0);
+    if (svp != 0)  SvGETMAGIC(*svp);
+    if (svp == 0 || !SvROK(*svp) || SvTYPE(SvRV(*svp)) != SVt_PVAV ||
+        av_len((AV*)SvRV(*svp)) != 1)
+      croak("%s: each form must be an [a,b] array reference", SUBNAME);
+    pair = (AV*) SvRV(*svp);
+    for (j = 0; j < 2; j++) {
+      svp = av_fetch(pair, j, 0);
+      if (svp != 0)  SvGETMAGIC(*svp);
+      if (svp == 0 || !SvOK(*svp))
+        croak("%s: form coefficients must be defined", SUBNAME);
+      str[2*i+j] = SvPV_nomg_nolen(*svp);
+      validate_integer_string("form", str[2*i+j], IFLAG_ANY);
+    }
+  }
+
+  New(0, forms, n, linear_form_t);
+  for (i = 0; i < n; i++) {
+    set_integer_string(forms[i].a, "a", str[2*i],   IFLAG_ANY);
+    set_integer_string(forms[i].b, "b", str[2*i+1], IFLAG_ANY);
+  }
+  *nforms = (uint32_t)n;
+  return forms;
+}
+
+static void _lf_free_forms(linear_form_t *forms, uint32_t nforms)
+{
+  uint32_t i;
+  for (i = 0; i < nforms; i++) {
+    mpz_clear(forms[i].a);
+    mpz_clear(forms[i].b);
+  }
+  Safefree(forms);
+}
+
+typedef struct {
+  AV *av;            /* Where to store solutions, or NULL to only count */
+  UV count, limit;
+} lf_collect_t;
+
+static int _lf_collect(const mpz_t m, void *ctx)
+{
+  lf_collect_t *c = (lf_collect_t*) ctx;
+  if (c->av != 0) {
+    dTHX;
+    av_push(c->av, sv_return_for_mpz(aTHX_ m));
+  }
+  return ++c->count >= c->limit;
+}
 
 
 MODULE = Math::Prime::Util::GMP		PACKAGE = Math::Prime::Util::GMP
@@ -2401,6 +2475,82 @@ sieve_range(IN char* strlow, IN char* strwidth, IN char* strdepth)
     mpz_clear(seghigh);
     mpz_clear(high);
     mpz_clear(low);
+
+void
+sieve_linear_forms(IN SV* svlo, IN SV* svhi, IN SV* svforms, IN SV* svlimit = 0)
+  PREINIT:
+    mpz_t low, high, t;
+    linear_form_t *forms;
+    lf_collect_t c;
+    const char *strlow, *strhigh, *strlimit = 0;
+    uint32_t nforms;
+    UV i;
+  PPCODE:
+    if (!SvOK(svlo) || !SvOK(svhi))
+      croak("%s: bounds must be defined", SUBNAME);
+    strlow  = SvPV_nolen(svlo);
+    strhigh = SvPV_nolen(svhi);
+    validate_integer_string("lo", strlow, IFLAG_ANY);
+    validate_integer_string("hi", strhigh, IFLAG_ANY);
+    if (svlimit != 0 && SvOK(svlimit)) {
+      strlimit = SvPV_nolen(svlimit);
+      validate_integer_string("limit", strlimit, IFLAG_NONNEG);
+    }
+    forms = _lf_read_forms(aTHX_ cv, svforms, &nforms);
+    set_integer_string(low,  "lo", strlow,  IFLAG_ANY);
+    set_integer_string(high, "hi", strhigh, IFLAG_ANY);
+
+    c.count = 0;
+    c.limit = UV_MAX;
+    if (strlimit != 0) {
+      set_integer_string(t, "limit", strlimit, IFLAG_NONNEG);
+      if (mpz_fits_uv_p(t))  c.limit = mpz_get_uv(t);
+      mpz_clear(t);
+    }
+    c.av = (GIMME_V == G_ARRAY) ? (AV*) sv_2mortal((SV*) newAV()) : 0;
+
+    /* With a limit, search incrementally to avoid sizing for the full range. */
+    if (c.limit > 0)
+      sieve_linear_forms(low, high, forms, nforms, c.limit != UV_MAX,
+                         _lf_collect, &c);
+    _lf_free_forms(forms, nforms);
+    mpz_clear(low);  mpz_clear(high);
+
+    if (c.av != 0) {
+      EXTEND(SP, (IV)c.count);
+      for (i = 0; i < c.count; i++)
+        PUSHs(sv_2mortal(SvREFCNT_inc(*av_fetch(c.av, i, 0))));
+    } else {
+      XPUSH_UINT(c.count);
+    }
+
+void
+sieve_linear_forms_next(IN SV* svn, IN SV* svforms)
+  PREINIT:
+    mpz_t n;
+    linear_form_t *forms;
+    lf_collect_t c;
+    const char *strn;
+    uint32_t nforms;
+  PPCODE:
+    if (!SvOK(svn))
+      croak("%s: n must be defined", SUBNAME);
+    strn = SvPV_nolen(svn);
+    validate_integer_string("n", strn, IFLAG_ANY);
+    forms = _lf_read_forms(aTHX_ cv, svforms, &nforms);
+    set_integer_string(n, "n", strn, IFLAG_ANY);
+    mpz_add_ui(n, n, 1);
+
+    c.count = 0;
+    c.limit = 1;
+    c.av = (AV*) sv_2mortal((SV*) newAV());
+    sieve_linear_forms(n, 0, forms, nforms, 1, _lf_collect, &c);
+    _lf_free_forms(forms, nforms);
+    mpz_clear(n);
+
+    if (c.count == 0)
+      XSRETURN_UNDEF;
+    XPUSHs(sv_2mortal(SvREFCNT_inc(*av_fetch(c.av, 0, 0))));
 
 void
 lucas_sequence(IN char* strn, IN char* strP, IN char* strQ, IN char* strk)

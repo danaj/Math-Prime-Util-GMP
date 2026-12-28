@@ -44,6 +44,8 @@ my @functions = qw(
                      sieve_twin_primes
                      sieve_prime_cluster
                      sieve_range
+                     sieve_linear_forms
+                     sieve_linear_forms_next
                      next_prime
                      prev_prime
                      surround_primes
