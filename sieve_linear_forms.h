@@ -25,4 +25,7 @@ extern void sieve_linear_forms(const mpz_t beg, const mpz_t end,
                                int incremental,
                                linear_form_found_t found, void *ctx);
 
+/* Release the state kept for the next call with the same forms. */
+extern void sieve_linear_forms_free_cache(void);
+
 #endif

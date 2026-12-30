@@ -4,7 +4,7 @@ use warnings;
 
 use Test::More;
 use Math::Prime::Util::GMP qw/sieve_linear_forms sieve_linear_forms_next
-                              is_prob_prime addint subint muladdint powint/;
+                              is_prob_prime addint subint muladdint powint divint/;
 
 sub S { [ map { "$_" } &sieve_linear_forms(@_) ] }
 
@@ -69,6 +69,31 @@ cmp_brute(-50, 50, [[-3,7],[2,-1],[5,4]], "mixed signs");
             [[-1,0],[-1,2]], "large negative bounds");
   my $forms = [[1,0], map { [1, 9699690*$_] } 1..20];
   cmp_brute("10000000000000000000000", "10000000000000000002000", $forms, "21 forms");
+}
+
+# Candidates are tested in fixed-width arithmetic while the form values fit a
+# machine word, and with mpz after that, so a window can change over.
+{
+  my($w32, $w63, $w64) = (powint(2,32), powint(2,63), powint(2,64));
+  cmp_brute(subint($w32,300), addint($w32,300), [[1,1],[2,1]], "values across 2^32");
+  cmp_brute(subint($w63,250), addint($w63,250), [[1,0],[1,2]], "values across 2^63");
+  cmp_brute(subint($w64,400), addint($w64,400), [[1,1],[1,3]], "values across 2^64");
+  my $m = divint($w64,3);
+  cmp_brute(subint($m,300), addint($m,300), [[3,1],[6,1]], "3m+1 across 2^64");
+  cmp_brute(subint($w64,300), addint($w64,300), [[1,0],[-1,addint($w64,$w64)]],
+            "a decreasing form across 2^64");
+}
+
+# A search with the same forms reuses what the last one built.
+{
+  my $F = [[1,1],[2,1],[6,1]];
+  my $first = S(1, 20000, $F);
+  is_deeply( S(1,20000,$F), $first, "same forms again" );
+  is_deeply( S(20001,40000,$F), brute(20001,40000,$F), "the next range, same forms" );
+  is_deeply( S(1,20000,[[1,1],[2,1]]), brute(1,20000,[[1,1],[2,1]]), "different forms" );
+  is_deeply( S(1,20000,$F,5), [@$first[0..4]], "limited, after other forms" );
+  Math::Prime::Util::GMP::_GMP_memfree();
+  is_deeply( S(1,20000,$F), $first, "after the kept state is released" );
 }
 
 is( sieve_linear_forms_next(3,[[1,0],[1,2],[1,4]]), undef, "inadmissible: none" );
