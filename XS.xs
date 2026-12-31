@@ -2309,14 +2309,37 @@ sieve_prime_cluster(IN char* strlow, IN char* strhigh, ...)
     sieve_twin_primes = 2
   PREINIT:
     mpz_t low, seghigh, high, t;
-    UV i, nc, nprimes, maxseg, *list;
+    UV i, nc, ncl, k, nprimes, maxseg, *list;
+    uint32_t *cl;
   PPCODE:
+    nc = items-1;
+
+    /* Read the extra arguments now.  The results are pushed over the argument
+     * slots of the stack, so they cannot be read again once a segment has
+     * produced any, and a range wider than one segment has several. */
+    k = 0;
+    ncl = 1;
+    cl = 0;
+    if (ix == 1) {
+      k = (nc <= 1) ? 0 : SvUV(ST(2));
+    } else if (ix == 0) {
+      cl = (uint32_t*) SvPVX(sv_2mortal(newSV(nc * sizeof(uint32_t))));
+      cl[0] = 0;
+      for (i = 1; i < nc; i++) {
+        UV cval = SvUV(ST(1+i));
+        if (i == 1 && cval == 0) continue;
+        if (cval & 1) croak("sieve_prime_cluster: values must be even");
+        if (cval > 2147483647UL) croak("sieve_prime_cluster: values must be 31-bit");
+        if (cval <= cl[ncl-1]) croak("sieve_prime_cluster: values must be increasing");
+        cl[ncl++] = cval;
+      }
+    }
+
     validate_and_set(low, IFLAG_NONNEG);
     validate_and_set(high, IFLAG_NONNEG);
     mpz_init(seghigh);
     mpz_init_set_ui(t,0);
 
-    nc = items-1;
     maxseg = ((UV_MAX > ULONG_MAX) ? ULONG_MAX : UV_MAX);
 
     /* Loop as needed */
@@ -2325,25 +2348,11 @@ sieve_prime_cluster(IN char* strlow, IN char* strhigh, ...)
       if (mpz_cmp(seghigh, high) > 0)
         mpz_set(seghigh, high);
       if (ix == 1) {
-        UV k = (nc <= 1) ? 0 : SvUV(ST(2));
         list = sieve_primes(low, seghigh, k, &nprimes);
       } else if (ix == 2) {
         list = sieve_twin_primes(low, seghigh, 2, &nprimes);
       } else {
-        uint32_t *cl;
-        UV ncl = 1;
-        New(0, cl, nc, uint32_t);
-        cl[0] = 0;
-        for (i = 1; i < nc; i++) {
-          UV cval = SvUV(ST(1+i));
-          if (i == 1 && cval == 0) continue;
-          if (cval & 1) croak("sieve_prime_cluster: values must be even");
-          if (cval > 2147483647UL) croak("sieve_prime_cluster: values must be 31-bit");
-          if (cval <= cl[ncl-1]) croak("sieve_prime_cluster: values must be increasing");
-          cl[ncl++] = cval;
-        }
         list = sieve_cluster(low, seghigh, cl, ncl, &nprimes);
-        Safefree(cl);
       }
 
       if (list != 0) {

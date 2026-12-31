@@ -51,7 +51,7 @@ my @high_check = (
 #[4,6,10,16,18,24,28,30,34,40,46,48,54,58,60,66);   # A257375
 #[6,12,16,18,22,28,30,36,40,42,46,48);   # A214947
 
-plan tests => scalar(@tests) + 3 + 3 + 3 + 2 * scalar(@patterns) + scalar(@high_check);
+plan tests => scalar(@tests) + 3 + 3 + 3 + 2 * scalar(@patterns) + scalar(@high_check) + 2;
 
 for my $t (@tests) {
   my($what, $tuple, $range, $expect) = @$t;
@@ -109,6 +109,17 @@ for my $test (@high_check) {
   my $delta = Math::BigInt->new(1000000);
   my @res = sieve_prime_cluster($n-$delta, $n+$delta, @$cl);
   is_deeply(\@res, [$n], "Window around $name high cluster finds the cluster");
+}
+
+# With a 32-bit unsigned long, a range wider than 2^32 is sieved in several
+# pieces.  The results of one piece must not disturb the arguments of the next.
+{
+  my @cl = (2,6,12,18,26,32,48,60);
+  my @expect = qw/12845311091 13334187551 14936799611 15765454961/;
+  is_deeply( [sieve_prime_cluster("11000000000","16000000000",@cl)], \@expect,
+             "sieve_prime_cluster over a range wider than 2^32" );
+  is( scalar(sieve_prime_cluster("11000000000","16000000000",@cl)), scalar(@expect),
+      "sieve_prime_cluster count over a range wider than 2^32" );
 }
 
 sub ktuple {
