@@ -524,7 +524,7 @@ is_prime(IN char* strn)
   OUTPUT:
     RETVAL
 
-int is_perrin_pseudoprime(IN char* strn, IN SV* svtype = 0)
+int is_perrin_pseudoprime(IN char* strn, IN SV* svrestriction = 0)
   PREINIT:
     mpz_t n;
     int type = 0;
@@ -532,9 +532,9 @@ int is_perrin_pseudoprime(IN char* strn, IN SV* svtype = 0)
     if (items > 1) {
       STRLEN len;
       const char *s;
-      if (!SvOK(svtype) && !SvGMAGICAL(svtype))
+      if (!SvOK(svrestriction) && !SvGMAGICAL(svrestriction))
         croak("is_perrin_pseudoprime: restriction must be defined");
-      s = SvPV(svtype, len);
+      s = SvPV(svrestriction, len);
       validate_integer_string("restriction", s, IFLAG_NONNEG);
       /* Check the decimal value before any narrowing conversion. */
       if (*s == '+' || *s == '-') { s++; len--; }
