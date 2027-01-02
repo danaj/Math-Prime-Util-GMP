@@ -2,6 +2,9 @@
 use strict;
 use warnings;
 
+use Config;
+my $have_threads;
+BEGIN { $have_threads = $Config{useithreads} && eval { require threads; 1 }; }
 use Test::More;
 use Math::Prime::Util::GMP qw/sieve_linear_forms sieve_linear_forms_next
                               is_prob_prime addint subint muladdint powint divint/;
@@ -60,6 +63,8 @@ cmp_brute(-300, -1, [[-1,0],[-2,-1]], "negative interval");
 cmp_brute(-50, 50, [[-3,7],[2,-1],[5,4]], "mixed signs");
 
 {
+  my $p = subint(powint(2,521),1);
+  is_deeply( S(-1,1,[[0,$p],[$p,$p]]), [0], "large prime constant and fixed candidate" );
   my $c = "340282366920938463463374607431768211457";   # 2^128+1
   cmp_brute(1, 2000, [[6,$c],[12,$c]], "coefficients above 2^128");
   my $A = powint(10,30);
@@ -84,7 +89,7 @@ cmp_brute(-50, 50, [[-3,7],[2,-1],[5,4]], "mixed signs");
             "a decreasing form across 2^64");
 }
 
-# A search with the same forms reuses what the last one built.
+# Repeated searches, with and without cached state.
 {
   my $F = [[1,1],[2,1],[6,1]];
   my $first = S(1, 20000, $F);
@@ -96,10 +101,27 @@ cmp_brute(-50, 50, [[-3,7],[2,-1],[5,4]], "mixed signs");
   is_deeply( S(1,20000,$F), $first, "after the kept state is released" );
 }
 
+SKIP: {
+  skip "Perl threads unavailable", 3 unless $have_threads;
+  # Exercise the same forms in both interpreters.  A debugging Perl rejects
+  # freeing either interpreter's allocations in the other.
+  Math::Prime::Util::GMP::_GMP_memfree();
+  is( scalar sieve_linear_forms(1,1000000,[[1,0]]), 78498, "warm the parent sieve" );
+  my $worker = threads->create(sub {
+    my $count = sieve_linear_forms(1,1000000,[[1,0]]);
+    Math::Prime::Util::GMP::_GMP_memfree();
+    return $count;
+  });
+  is( $worker->join, 78498, "sieve and small prime table in a child thread" );
+  is( scalar sieve_linear_forms(1,100000,[[1,0]]), 9592, "parent search after child cleanup" );
+  Math::Prime::Util::GMP::_GMP_memfree();
+}
+
 is( sieve_linear_forms_next(3,[[1,0],[1,2],[1,4]]), undef, "inadmissible: none" );
 is( sieve_linear_forms_next(2,[[1,0],[1,2],[1,4]]), 3, "inadmissible: the last one" );
 is( sieve_linear_forms_next(0,[[1,0],[-1,0]]), undef, "opposing signs: none" );
-is( sieve_linear_forms_next(0,[[1009,1009]]), undef, "composite gcd: none" );
+is( sieve_linear_forms_next(0,[[1009,1009]]), undef, "past the only possible solution" );
+is( sieve_linear_forms_next(-1,[[1001,1001]]), undef, "composite gcd: none" );
 is( sieve_linear_forms_next(-1000,[[1,0]]), 2, "negative start" );
 is( sieve_linear_forms_next(0,[[0,7]]), 1, "only a prime constant" );
 
@@ -108,5 +130,26 @@ ok( !eval { sieve_linear_forms(1,10,[[1]]); 1 }, "malformed form croaks" );
 ok( !eval { sieve_linear_forms(1,10,5); 1 }, "non-arrayref croaks" );
 ok( !eval { sieve_linear_forms(1,10,[[1,"x"]]); 1 }, "non-integer croaks" );
 ok( !eval { sieve_linear_forms(1,10,[[1,0]],-1); 1 }, "negative limit croaks" );
+
+{
+  package Local::FormArg;
+  sub TIESCALAR { my $class = shift; bless [@_], $class }
+  sub FETCH { die "extra FETCH" unless @{$_[0]}; shift @{$_[0]} }
+}
+{
+  tie my $limit, 'Local::FormArg', 2, undef;
+  is_deeply( [sieve_linear_forms(1,11,[[1,0]],$limit)], [2,3], "tied limit" );
+  is_deeply( [sieve_linear_forms(1,11,[[1,0]],$limit)], [2,3,5,7,11], "tied undef limit" );
+  tie my $bound, 'Local::FormArg', 3, 11, 7, undef;
+  is_deeply( [sieve_linear_forms($bound,$bound,[[1,0]])], [3,5,7,11],
+             "each tied bound fetched once, even when aliased" );
+  is( sieve_linear_forms_next($bound,[[1,0]]), 11, "tied starting point" );
+  eval { sieve_linear_forms_next($bound,[[1,0]]) };
+  like( $@, qr/n must be defined/, "tied undef starting point" );
+  my $pair = [];
+  tie $pair->[0], 'Local::FormArg', 1;
+  tie $pair->[1], 'Local::FormArg', 2;
+  is_deeply( [sieve_linear_forms(1,6,[$pair])], [1,3,5], "tied coefficients" );
+}
 
 done_testing();

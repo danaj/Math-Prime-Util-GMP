@@ -228,17 +228,18 @@ static void _gmp_init_fork_tracking(void)
 #endif
 
 
-/* Read [[a1,b1],[a2,b2],...].  All strings are validated before anything is
- * allocated, so a bad input leaks nothing.  Free with _lf_free_forms. */
+/* Fetch each argument once.  A later FETCH can change an earlier argument,
+ * so keep mortal copies until all strings have been validated and parsed.
+ * Allocate GMP storage only after validation.  Free with _lf_free_forms. */
 static linear_form_t* _lf_read_forms(pTHX_ CV* cv, SV* svforms, uint32_t *nforms)
 {
   AV *av, *pair;
-  SV **svp;
+  SV **svp, *sv;
   const char **str;
   linear_form_t *forms;
   UV i, j, n;
 
-  SvGETMAGIC(svforms);
+  svforms = sv_mortalcopy(svforms);
   if (!SvROK(svforms) || SvTYPE(SvRV(svforms)) != SVt_PVAV)
     croak("%s: expected array reference", SUBNAME);
   av = (AV*) SvRV(svforms);
@@ -251,17 +252,17 @@ static linear_form_t* _lf_read_forms(pTHX_ CV* cv, SV* svforms, uint32_t *nforms
   str = (const char**) SvPVX(sv_2mortal(newSV(2 * n * sizeof(char*))));
   for (i = 0; i < n; i++) {
     svp = av_fetch(av, i, 0);
-    if (svp != 0)  SvGETMAGIC(*svp);
-    if (svp == 0 || !SvROK(*svp) || SvTYPE(SvRV(*svp)) != SVt_PVAV ||
-        av_len((AV*)SvRV(*svp)) != 1)
+    sv = svp ? sv_mortalcopy(*svp) : &PL_sv_undef;
+    if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV ||
+        av_len((AV*)SvRV(sv)) != 1)
       croak("%s: each form must be an [a,b] array reference", SUBNAME);
-    pair = (AV*) SvRV(*svp);
+    pair = (AV*) SvRV(sv);
     for (j = 0; j < 2; j++) {
       svp = av_fetch(pair, j, 0);
-      if (svp != 0)  SvGETMAGIC(*svp);
-      if (svp == 0 || !SvOK(*svp))
+      sv = svp ? sv_mortalcopy(*svp) : &PL_sv_undef;
+      if (!SvOK(sv))
         croak("%s: form coefficients must be defined", SUBNAME);
-      str[2*i+j] = SvPV_nomg_nolen(*svp);
+      str[2*i+j] = SvPV_nolen(sv);
       validate_integer_string("form", str[2*i+j], IFLAG_ANY);
     }
   }
@@ -2531,12 +2532,15 @@ sieve_linear_forms(IN SV* svlo, IN SV* svhi, IN SV* svforms, IN SV* svlimit = 0)
     uint32_t nforms;
     UV i;
   PPCODE:
+    svlo = sv_mortalcopy(svlo);
+    svhi = sv_mortalcopy(svhi);
     if (!SvOK(svlo) || !SvOK(svhi))
       croak("%s: bounds must be defined", SUBNAME);
     strlow  = SvPV_nolen(svlo);
     strhigh = SvPV_nolen(svhi);
     validate_integer_string("lo", strlow, IFLAG_ANY);
     validate_integer_string("hi", strhigh, IFLAG_ANY);
+    if (svlimit != 0)  svlimit = sv_mortalcopy(svlimit);
     if (svlimit != 0 && SvOK(svlimit)) {
       strlimit = SvPV_nolen(svlimit);
       validate_integer_string("limit", strlimit, IFLAG_NONNEG);
@@ -2578,6 +2582,7 @@ sieve_linear_forms_next(IN SV* svn, IN SV* svforms)
     const char *strn;
     uint32_t nforms;
   PPCODE:
+    svn = sv_mortalcopy(svn);
     if (!SvOK(svn))
       croak("%s: n must be defined", SUBNAME);
     strn = SvPV_nolen(svn);

@@ -1025,9 +1025,9 @@ In scalar context, returns the number of values that would be returned.
 A CRT wheel plus bit-table sieve is used.  Form values are BPSW tested, so
 they are proven prime below C<2^64> and probable primes (no counterexamples
 known) above that.  A wide range with many forms may use up to about 1GB
-of memory for the sieve (128MB on 32-bit systems).  What a search built is
-kept, up to 64MB, for the next search with the same forms, and is released
-when a search is made with other forms, or when memory is freed.
+of memory for the sieve (128MB on 32-bit systems).  The main Perl interpreter
+can retain up to 64MB of sieve state for the next search with the same forms.
+Worker threads build their own sieve state and release it on each return.
 
 =head2 sieve_linear_forms_next
 

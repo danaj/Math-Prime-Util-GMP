@@ -40,8 +40,8 @@
  * itself prime.  Those m = (p - b_i)/a_i are few, so they are tested
  * separately (for the filter primes as well) and merged into the output.
  *
- * The state built for one set of forms (primes, wheel, tables) is kept for
- * the next call with the same forms, unless it is large.
+ * Perl's main interpreter can reuse the primes, wheel and tables for the
+ * same forms across calls, subject to LF_CACHE_MAX_BYTES.
  */
 
 /* Largest value passed directly to mpz _ui functions.  It may be lowered to
@@ -165,9 +165,7 @@ static INLINE unsigned lf_bitlen(lf_w x) {       /* x > 0 */
 
 /* A bit table of the odd primes below 2^LF_SMALL_BITS, built when a window is
  * big enough to repay it.  A lookup beats any test. */
-static unsigned char *lf_small_tab = NULL;
-
-static void lf_small_build(void) {
+static unsigned char *lf_small_build(void) {
   const size_t lim = (size_t)1 << LF_SMALL_BITS;
   size_t i, j;
   unsigned char *tab;
@@ -176,12 +174,12 @@ static void lf_small_build(void) {
     if (!((tab[(i >> 1) >> 3] >> ((i >> 1) & 7)) & 1))
       for (j = i * i; j < lim; j += 2 * i)
         tab[(j >> 1) >> 3] |= (unsigned char)(1U << ((j >> 1) & 7));
-  lf_small_tab = tab;
+  return tab;
 }
 /* n < 2^LF_SMALL_BITS; only after lf_small_build. */
-static INLINE int lf_small_is_prime(lf_w n) {
+static INLINE int lf_small_is_prime(const unsigned char *tab, lf_w n) {
   if ((n & 1) == 0)  return n == 2;
-  return n > 1 && !((lf_small_tab[(n >> 1) >> 3] >> ((n >> 1) & 7)) & 1);
+  return n > 1 && !((tab[(n >> 1) >> 3] >> ((n >> 1) & 7)) & 1);
 }
 
 static int lf_nat_small_prime(lf_w n) {          /* n < LF_NAT_SMALL */
@@ -312,7 +310,8 @@ typedef struct {
   int stopped;
 } lf_run_t;
 
-/* Returns 0 if composite.  Exact for n < LF_TRIAL_LIMIT. */
+/* Use these tests for constants and fixed candidates too.  Restricting
+ * primality_pretest to small values avoids its lazy large primorials. */
 static int lf_pass1(const mpz_t n) {
   if (mpz_cmp_ui(n, LF_TRIAL_LIMIT) < 0)
     return primality_pretest(n) != 0;
@@ -345,13 +344,13 @@ static int lf_test(lf_run_t *run, uint64_t r) {
 
 /* The same test for a window in which every value fits lf_w.  m is the
  * candidate modulo 2^LF_NAT_BITS, and the values are exact despite the wrap. */
-static int lf_nat_test(lf_run_t *run, lf_w m) {
+static int lf_nat_test(lf_run_t *run, lf_w m, const unsigned char *small_tab) {
   uint32_t i;
   lf_w *v = run->nv;
   for (i = run->nforms; i-- > 0; ) {
     const lf_w n = run->na[i] * m + run->nb[i];
-    if (lf_small_tab != NULL && n < ((lf_w)1 << LF_SMALL_BITS)) {
-      if (!lf_small_is_prime(n))  return 0;
+    if (small_tab != NULL && n < ((lf_w)1 << LF_SMALL_BITS)) {
+      if (!lf_small_is_prime(small_tab, n))  return 0;
       v[i] = 0;                             /* proven */
     } else if (n < LF_NAT_SMALL) {
       if (!lf_nat_small_prime(n))  return 0;
@@ -438,6 +437,8 @@ typedef struct {
   double filt_frac;        /* Built for this selectivity threshold */
   size_t filt_maxf;        /*   and this limit on the number of primes */
   int filt_valid;
+  unsigned char *small_tab;   /* Small primes shared by this sieve's windows */
+  double small_seen;          /* Candidates seen before building the table */
 } lf_state_t;
 
 static int lf_cmp_form(const void *x, const void *y) {
@@ -493,11 +494,26 @@ static void lf_state_free(lf_state_t *s) {
   Safefree(s->cf);  Safefree(s->fp);
   Safefree(s->ready);  Safefree(s->seq);  Safefree(s->tabs);  Safefree(s->res);
   Safefree(s->filt);  Safefree(s->filt_bits);
+  Safefree(s->small_tab);
   Safefree(s);
+}
+
+/* Only the original interpreter may read, replace or free cached state.
+ * With ithreads, PL_curinterp identifies it even if a worker calls first. */
+static int lf_can_cache(void) {
+#if defined(STANDALONE)
+  return 0;
+#elif defined(USE_ITHREADS)
+  dTHX;
+  return aTHX == PL_curinterp;
+#else
+  return 1;
+#endif
 }
 
 static size_t lf_state_bytes(const lf_state_t *s) {
   size_t i, n = s->nres * sizeof(uint64_t) + s->filt_nbits;
+  if (s->small_tab != NULL)  n += (size_t)1 << (LF_SMALL_BITS - 4);
   for (i = 0; i < s->ntabs; i++)  n += s->tabs[i].nbytes;
   for (i = 0; i < s->nseq; i++)   n += s->seq[i]->nres * sizeof(uint32_t) + sizeof(lf_prime_t);
   return n;
@@ -507,8 +523,10 @@ static size_t lf_state_bytes(const lf_state_t *s) {
 static lf_state_t *lf_cache = NULL;
 
 static lf_state_t* lf_cache_take(const linear_form_t* const *forms, uint32_t n) {
-  lf_state_t *s = lf_cache;
+  lf_state_t *s;
   uint32_t i;
+  if (!lf_can_cache())  return NULL;
+  s = lf_cache;
   if (s == NULL || s->nforms != n)  return NULL;
   for (i = 0; i < n; i++)
     if (mpz_cmp(s->cf[i].a, forms[i]->a) != 0 || mpz_cmp(s->cf[i].b, forms[i]->b) != 0)
@@ -517,7 +535,7 @@ static lf_state_t* lf_cache_take(const linear_form_t* const *forms, uint32_t n) 
   return s;
 }
 static void lf_cache_put(lf_state_t *s) {
-  if (lf_state_bytes(s) > LF_CACHE_MAX_BYTES) {
+  if (!lf_can_cache() || lf_state_bytes(s) > LF_CACHE_MAX_BYTES) {
     lf_state_free(s);
     return;
   }
@@ -525,10 +543,9 @@ static void lf_cache_put(lf_state_t *s) {
   lf_cache = s;
 }
 void sieve_linear_forms_free_cache(void) {
+  if (!lf_can_cache())  return;
   lf_state_free(lf_cache);
   lf_cache = NULL;
-  Safefree(lf_small_tab);
-  lf_small_tab = NULL;
 }
 
 /* The admissible residues of p, or NULL if no residue of m is excluded. */
@@ -971,7 +988,7 @@ static void lf_scan_wheel(lf_run_t *run, const lf_state_t *s, size_t ntables,
       }
       if (j < ntables)  continue;
       if (run->nfilt > 0 && lf_filter_rejects(run, base_off + r))  continue;
-      if (native ? !lf_nat_test(run, base_w + (lf_w)r) : !lf_test(run, r))
+      if (native ? !lf_nat_test(run, base_w + (lf_w)r, s->small_tab) : !lf_test(run, r))
         continue;
       lf_set_u64(m, r);
       mpz_add(m, m, base);
@@ -1032,10 +1049,9 @@ static int lf_window(lf_run_t *run, lf_state_t *s,
   lf_grow_wheel(s, width);
   ntables = lf_build_tables(s, width, periods, tables);
   cand = (s->nres > 0) ? width * (double)s->nres / (double)s->mod : 0.0;
-  if (run->native && lf_small_tab == NULL && run->minbits < LF_SMALL_BITS) {
-    static double seen = 0;                 /* The table is kept: count over all calls */
-    seen += cand;
-    if (seen >= LF_SMALL_MIN_CAND)  lf_small_build();
+  if (run->native && s->small_tab == NULL && run->minbits < LF_SMALL_BITS) {
+    s->small_seen += cand;
+    if (s->small_seen >= LF_SMALL_MIN_CAND)  s->small_tab = lf_small_build();
   }
   lf_build_filter(run, s, lo, cand, width);
   lf_find_exceptions(run, s, s->nused + run->nfilt, lo, hi);
@@ -1153,7 +1169,7 @@ void sieve_linear_forms(const mpz_t beg, const mpz_t end,
   for (i = 0; i < nforms; i++) {
     const int sign = mpz_sgn(forms[i].a);
     if (sign == 0) {                          /* A constant must be prime */
-      if (mpz_cmp_ui(forms[i].b, 2) < 0 || !_GMP_is_prob_prime(forms[i].b))
+      if (mpz_cmp_ui(forms[i].b, 2) < 0 || !lf_pass1(forms[i].b) || !lf_pass2(forms[i].b))
         goto cleanup;
       continue;
     }
@@ -1179,7 +1195,6 @@ void sieve_linear_forms(const mpz_t beg, const mpz_t end,
       run.forms[nactive++] = &forms[i];
       continue;
     }
-    if (!_GMP_is_prob_prime(q))  goto cleanup;
     mpz_sub(q, q, forms[i].b);
     if (!mpz_divisible_p(q, forms[i].a))  goto cleanup;
     mpz_divexact(q, q, forms[i].a);
@@ -1194,13 +1209,8 @@ void sieve_linear_forms(const mpz_t beg, const mpz_t end,
         if (mpz_sgn(forms[i].a) != 0)
           run.forms[n++] = &forms[i];
       run.nforms = n;
-      /* The values may equal g, so use the general test on each. */
-      for (i = 0; i < n; i++) {
-        mpz_mul(q, run.forms[i]->a, fixed);
-        mpz_add(q, q, run.forms[i]->b);
-        if (!_GMP_is_prob_prime(q))  goto cleanup;
-      }
-      lf_report(&run, fixed);
+      /* This also tests each gcd, since the corresponding form equals it. */
+      if (lf_is_solution(&run, fixed))  lf_report(&run, fixed);
     }
     goto cleanup;
   }
