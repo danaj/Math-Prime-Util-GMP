@@ -925,9 +925,20 @@ for 64-bit arguments.
 
 =head2 prime_count_upper
 
-Returns lower or upper bounds for the prime count of the input C<n>.
+  my $lo = prime_count_lower($n);
+  my $hi = prime_count_upper($n);
+  my $hi_rh = prime_count_upper($n, 1);   # assume RH for this call
 
-Bounds use Dusart 2010, Büthe 2014, Büthe 2015, and Axler 2017.
+Returns a lower or upper bound for the prime count of the input C<n>.
+By default the bounds are unconditional.  They use estimates by Dusart,
+Büthe, Johnston, and Axler.  In particular, Dusart's 2018 Lemma 2.2 applies
+through C<10^20>, and Johnston's Corollary 3.3 extends the range of
+Schoenfeld's bounds through C<1.101 * 10^26>.
+
+An optional second argument indicates whether to assume the Riemann
+Hypothesis for this call.  If true and C<< n > 10^20 >>, both functions
+use Dusart's 2018 refinement of Schoenfeld's bounds (Proposition 2.6).
+The default is false.
 
 =head2 legendre_phi
 
@@ -1637,16 +1648,17 @@ Given a positive integer or float C<n>, returns the real Logarithmic Integral
 as a string floating point.  An optional second argument indicates the number
 of significant digits (default 40) with the result rounded.
 
-The implementation uses Ramanujan's series.
+The implementation evaluates C<ei(log(n))> using the same series as C<ei>.
 This corresponds to Mathematica's C<Li> function.
 
 =head2 ei
 
-Given a positive integer or float C<n>, returns the real Exponential Integral
+Given a nonzero real number C<n>, returns the real Exponential Integral
 as a string floating point.  An optional second argument indicates the number
 of significant digits (default 40) with the result rounded.
 
-The implementation is simply li(exp(x)).
+The implementation uses a power series with extra precision to allow for
+cancellation.  For large absolute arguments it uses the asymptotic series.
 
 =head2 riemannr
 
@@ -1654,7 +1666,9 @@ Given a positive integer or float C<n>, returns the real Riemann R function
 as a string floating point.  An optional second argument indicates the number
 of significant digits (default 40) with the result rounded.
 
-The implementation is the standard Gram series.
+The implementation uses the Gram series with extra precision below 1.
+For sufficiently large inputs it uses C<li> when the difference is
+negligible at the requested precision.
 This corresponds to Mathematica's C<RiemannR> function.
 
 =head2 lambertw

@@ -166,7 +166,8 @@ my %pi2n = (
 );
 
 
-plan tests => 4 + scalar (keys %pivals) + scalar @tests + 2*scalar(keys %pi2n) + 2 + 2;
+plan tests => 4 + scalar (keys %pivals) + scalar @tests + 2*scalar(keys %pi2n) + 2 + 2
+            + 9 + ($ENV{EXTENDED_TESTING} ? 2 : 0);
 
 
 # TODO: error cases
@@ -188,6 +189,45 @@ while (my($n, $pin) = each (%pi2n)) {
   use bigint;
   cmp_ok( prime_count_lower(2 ** $n), '<=', $pin, "prime_count_lower(2^$n) <= $pin" );
   cmp_ok( prime_count_upper(2 ** $n), '>=', $pin, "prime_count_upper(2^$n) >= $pin" );
+}
+
+{
+  use bigint;
+  # The loop above checks containment.  Also check the width of the
+  # unconditional bounds in the Dusart and Johnston ranges.
+  for my $case ([66, 400000000], [86, 42000000000000]) {
+    my ($k, $width) = @$case;
+    my $n = 2 ** $k;
+    my $lo = Math::BigInt->new(prime_count_lower($n));
+    my $hi = Math::BigInt->new(prime_count_upper($n));
+    cmp_ok($hi - $lo, '<', $width, "width of bounds at 2^$k");
+  }
+  # Floors of the conditional endpoints, independently computed with Arb.
+  is(prime_count_lower(2**86, 1), '1320486952358251265116095', 'RH lower at 2^86');
+  is(prime_count_upper(2**86, 1), '1320486952397115622398920', 'RH upper at 2^86');
+}
+{
+  # Non-integer truthy/falsy assume_rh arguments follow Perl truthiness.
+  my $n = '77371252455336267181195264'; # 2**86
+  for my $rh ('yes', 0.5, 4294967296) {
+    is(prime_count_lower($n, $rh), '1320486952358251265116095', "RH lower truthy ($rh)");
+  }
+  my $uncond_lo = prime_count_lower($n);
+  is(prime_count_lower($n, ''), $uncond_lo, "unconditional lower falsy ('')");
+  is(prime_count_lower($n, undef), $uncond_lo, 'unconditional lower falsy (undef)');
+}
+
+if ($ENV{EXTENDED_TESTING}) {
+  SKIP: {
+    skip 'Digest::SHA required for large endpoints', 2 unless eval { require Digest::SHA; 1 };
+    my $x = '1' . ('0' x 2595) . '12345';
+    is(Digest::SHA::sha256_hex(prime_count_lower($x, 1)),
+       '5d01a199c43a53ad691e3494386fbf1ec58a2e243a854f4a56c4010ed3b37d8f',
+       'RH lower at 10^2600 + 12345');
+    is(Digest::SHA::sha256_hex(prime_count_upper($x, 1)),
+       '8315d3759425ec0c734abb141f5ad372694831ea8267389f140e5a868aad28c6',
+       'RH upper at 10^2600 + 12345');
+  }
 }
 
 # Larger to exercise the sieve code

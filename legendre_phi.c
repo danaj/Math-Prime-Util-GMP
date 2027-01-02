@@ -283,7 +283,7 @@ static UV prime_count_upper_ui(UV n)
   mpz_init(zn);
   mpz_set_uv(zn, n);
   mpz_init(pc);
-  prime_count_upper(pc, zn);
+  prime_count_upper(pc, zn, 0);
   ret = mpz_fits_uv_p(pc) ? mpz_get_uv(pc) : UV_MAX;
   mpz_clear(pc);
   mpz_clear(zn);

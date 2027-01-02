@@ -46,8 +46,8 @@ extern void polygonal_nth(mpz_t r, const mpz_t n, const mpz_t k);
 
 extern void exp_mangoldt(mpz_t res, const mpz_t n);
 
-extern void prime_count_lower(mpz_t pc, const mpz_t n);
-extern void prime_count_upper(mpz_t pc, const mpz_t n);
+extern void prime_count_lower(mpz_t pc, const mpz_t n, int assume_rh);
+extern void prime_count_upper(mpz_t pc, const mpz_t n, int assume_rh);
 
 extern void prime_count(mpz_t count, const mpz_t hi);
 extern void prime_count_range(mpz_t count, const mpz_t lo, const mpz_t hi);

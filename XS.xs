@@ -743,8 +743,6 @@ void totient(IN char* strn)
     carmichael_lambda = 1
     ramanujan_tau = 2
     sqrtint = 3
-    prime_count_lower = 4
-    prime_count_upper = 5
   PREINIT:
     mpz_t n;
   PPCODE:
@@ -754,10 +752,25 @@ void totient(IN char* strn)
       case 1:  carmichael_lambda(n, n);  break;
       case 2:  rtau(n, n);               break;
       case 3:  mpz_sqrt(n, n);           break;
-      case 4:  prime_count_lower(n, n);  break;
-      case 5:  prime_count_upper(n, n);  break;
       default: break;
     }
+    XPUSH_MPZ(n);
+    mpz_clear(n);
+
+void prime_count_lower(IN SV* svn, IN SV* assume_rh = 0)
+  ALIAS:
+    prime_count_upper = 1
+  PREINIT:
+    mpz_t n;
+    const char* strn;
+    int rh;
+  PPCODE:
+    /* Boolean conversion can run Perl code or throw an exception. */
+    rh = (items > 1 && SvTRUE(assume_rh)) ? 1 : 0;
+    strn = SvPV_nolen(svn);
+    validate_and_set(n, IFLAG_NONNEG);
+    if (ix == 0) prime_count_lower(n, n, rh);
+    else         prime_count_upper(n, n, rh);
     XPUSH_MPZ(n);
     mpz_clear(n);
 
@@ -929,10 +942,18 @@ void harmreal(IN char* strn, IN UV prec = 40)
     } else {
       unsigned long bits  = 64 + (unsigned long)(3.32193 * prec);
       unsigned long bits2 = 64 + (unsigned long)(3.32193 * strlen(strn));
-      if (bits2 > bits) bits = bits2;
-      mpf_init2(f, bits);
-      if (mpf_set_str(f, strn, 10) != 0)
+      mpf_init2(f, (bits2 > bits) ? bits2 : bits);
+      if (mpf_set_str(f, strn, 10) != 0) {
+        mpf_clear(f);
         croak("Not valid base-10 floating point input: %s", strn);
+      }
+      /* Reparse with extra input precision near li(1) and the zeros of
+       * li and Ei.  Use GMP's interpretation of the input throughout. */
+      if ((ix == 5 && mpf_cmp_d(f,0.99) >= 0 && mpf_cmp_d(f,1.46) <= 0) ||
+          (ix == 6 && mpf_cmp_d(f,0.37) >= 0 && mpf_cmp_d(f,0.38) <= 0)) {
+        mpf_set_prec(f, bits + bits2 - 64);
+        mpf_set_str(f, strn, 10);
+      }
       res = 0;
       switch (ix) {
         case 2:  res = logreal(f, prec); break;

@@ -51,7 +51,9 @@ plan tests => 1 + scalar(keys %rv) + 2 +
             + 7 + 5
             + 1    # riemannr non-int
             + 4    # li
-            + 5;   # ei
+            + 5    # ei
+            + 6 + ($extra ? 1 : 0)
+            + 3;   # alternate GMP input formats
 
 is_deeply( [map { zeta($_,46) } 2 .. 20],
            \@zeta,
@@ -127,3 +129,44 @@ is(ei(".0000001",71),"-15.540879886056784427519372537151549799926662195341116860
 is(ei(123,71),"2147292057663749807443512898798152106344989006252421.1953818484307608884", "ei(123,71)");
 is(ei(170),"4001203217922547287677390566067207066648E32", "ei(170)");
 is(ei(2,80),"4.9542343560018901633795051302270352755180535624200420545270952545707079132984072", "ei(2,80)");
+
+{
+  # GMP accepts both @ and e, and ignores whitespace within the mantissa.
+  my $m = '1' . ('0' x 99) . '1';
+  is(li($m . '@-100', 100), li($m . 'e-100', 100), 'li close to 1');
+  my $s = '37250741078136663446199186658011913353568949777165'
+        . '40515556574352422001206362018543849260499515489423';
+  my $v = ei('0.' . $s, 100);
+  is(ei($s . '@-100', 100), $v, 'Ei close to its zero with an @ exponent');
+  is(ei('0.3 ' . substr($s, 1), 100), $v, 'Ei with embedded whitespace');
+}
+
+# Arb references, rounded to 40 significant digits.  Allow either decimal
+# or exponential notation.  Cancellation occurs below 1 and near the zeros.
+{
+  use Math::BigFloat;
+  for my $case (
+    [riemannr('1e-64'), '6.832942059496416476072983490427639189340e-6', 'R below 1'],
+    [riemannr('1e4500'), '9.651920082360374274582882556573828444739e4495', 'R beyond 10000 terms'],
+    [li('1e-64'), '-6.740416060569341643214402512337390198762e-67', 'tiny negative li'],
+    [ei(-150), '-4.751924906560162737287958106465142243449e-68', 'tiny negative Ei'],
+    [li('1.45136923488338105028396848589202744949'),
+     '-8.140196839722959831838207765563032013059e-39', 'li near its zero'],
+    [ei('0.372507410781366634461991866580119133535'),
+     '-2.686432066412446943215932814821387203564e-39', 'Ei near its zero'],
+  ) {
+    cmp_ok(Math::BigFloat->new($case->[0]), '==', Math::BigFloat->new($case->[1]), $case->[2]);
+  }
+}
+
+if ($extra) {
+  SKIP: {
+    skip 'Digest::SHA required for large R', 1 unless eval { require Digest::SHA; 1 };
+    # At this precision the Gram series needs more than 10000 terms.
+    # Arb at 9336 bits, rounded to 2603 significant digits.
+    my $x = '1' . ('0' x 2595) . '12345';
+    is(Digest::SHA::sha256_hex(riemannr($x, 2603)),
+       '949516a4bdde80be87fe0395a71887e96f1e9d40c7616eb5f748f132ed08563d',
+       'R at 10^2600 + 12345');
+  }
+}

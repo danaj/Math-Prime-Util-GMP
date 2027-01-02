@@ -1859,11 +1859,54 @@ static unsigned short small_prime_count(unsigned short n)
   return i;
 }
 
-void prime_count_lower(mpz_t pc, const mpz_t n)
+/* Bounds centered on li(x).  Return 0 to use Axler, 1 for unconditional
+ * bounds (ceil for lower), or 2 for conditional RH bounds (floor for lower).
+ * The caller supplies x >= 4*10^9 for the lower bound, >= 10^19 for upper. */
+static int _li_bound(mpf_t x, mpf_t logx, mpf_t s, mpf_t t,
+                     unsigned long prec, int upper, int assume_rh)
+{
+  int ret = 1;
+  if (mpf_cmp_d(x, 1e20) <= 0) {
+    /* Dusart (2018), Lemma 2.2.  Both bounds hold unconditionally. */
+    if (upper) {
+      li(x, x, prec);
+      return 1;
+    }
+    mpf_sqrt(t, x);
+    mpf_mul_2exp(t, t, 1);
+    mpf_div(s, t, logx);
+  } else {
+    if (assume_rh) {
+      /* Dusart (2018), Proposition 2.6, conditional on RH. */
+      mpf_log(t, logx);
+      mpf_sub(s, logx, t);
+      ret = 2;
+    } else {
+      /* Johnston, Corollary 3.3, arXiv:2109.02249.  Unlike 10^20,
+       * 1.101 * 10^26 is not exactly representable as a double. */
+      mpf_set_str(t, "1101e23", 10);
+      if (mpf_cmp(x, t) > 0) return 0;
+      mpf_set(s, logx);
+    }
+    mpf_sqrt(t, x);
+    mpf_mul(s, s, t);
+    const_pi(t, prec);
+    mpf_mul_2exp(t, t, 3);
+    mpf_div(s, s, t);
+  }
+  li(t, x, prec);
+  if (upper) mpf_add(x, t, s);
+  else       mpf_sub(x, t, s);
+  return ret;
+}
+
+void prime_count_lower(mpz_t pc, const mpz_t n, int assume_rh)
 {
   mpf_t x, logx, logx2, t, s;
-  unsigned long bits = 7 + DIGS2BITS(mpz_sizeinbase(n,10));
+  unsigned long prec = mpz_sizeinbase(n,10) + 12;
+  unsigned long bits = DIGS2BITS(prec);
   unsigned long N = mpz_get_ui(n);
+  int use_floor = 0;
 
   if (mpz_cmp_ui(n, 1009) < 0)
     { mpz_set_ui(pc, small_prime_count(N)); return; }
@@ -1899,11 +1942,8 @@ void prime_count_lower(mpz_t pc, const mpz_t n)
     mpf_div(t, t, logx2);
     mpf_add(s, s, t);
     mpf_div(x, x, s);
-  } else if (mpf_cmp_d(x, 1e19) < 0) { /* Büthe 2015 1.9    1511.02032v2.pdf */
-    double a = 2.50;
-    double b = (N <     88783) ?   4.0
-             : (N <    300000) ?  -3.0
-             : (N <    303000) ?   5.0
+  } else if (mpz_cmp_ui(n, 4000000000UL) < 0) { /* Büthe 2015 1.9    1511.02032v2.pdf */
+    double b = (N <    303000) ?   5.0
              : (N <   1100000) ?  -7.0
              : (N <   4500000) ? -37.0
              : (N <  10200000) ? -70.0
@@ -1911,21 +1951,12 @@ void prime_count_lower(mpz_t pc, const mpz_t n)
              : (N <  38100000) ? -29.0
              :                   -84.0;
     mpf_set_str(s, "1.95", 10);
-    if (N >= 4000000000UL) {
-      mpf_set_str(t, "3.9", 10);
-      mpf_div(t, t, logx);
-      mpf_add(s, s, t);
-      mpf_set_str(t, "19.5", 10);
-      mpf_div(t, t, logx2);
-      mpf_add(s, s, t);
-    } else {
-      mpf_set_d(t, a);
-      mpf_div(t, t, logx);
-      mpf_add(s, s, t);
-      mpf_set_d(t, b);
-      mpf_div(t, t, logx2);
-      mpf_add(s, s, t);
-    }
+    mpf_set_d(t, 2.5);
+    mpf_div(t, t, logx);
+    mpf_add(s, s, t);
+    mpf_set_d(t, b);
+    mpf_div(t, t, logx2);
+    mpf_add(s, s, t);
     mpf_sqrt(t, x);
     mpf_div(t, t, logx);
     mpf_mul(s, s, t);
@@ -1933,48 +1964,48 @@ void prime_count_lower(mpz_t pc, const mpz_t n)
     li(t, x, 20);
     mpf_sub(x, t, s);
 
-  } else if (mpf_cmp_d(x, 5.5e25) < 0) { /* Büthe 2014 v3 7.2 1410.7015v3.pdf */
-    mpf_sqrt(t, x);                      /* Axler 2017 2.2    1703.08032.pdf */
-    mpf_mul(s, logx, t);
-    const_pi(t, 30);
-    mpf_mul_2exp(t, t, 3);
-    mpf_div(s, s, t);
-    li(t, x, 30);
-    mpf_sub(x, t, s);
-  } else { /* Axler 2017 1.3  https://arxiv.org/pdf/1703.08032.pdf */
-    mpf_set(s, logx);
-    mpf_sub_ui(s, s, 1);
-    mpf_ui_div(t, 1, logx);
-    mpf_sub(s, s, t);
-    mpf_set_str(t, "2.85", 10);
-    mpf_div(t, t, logx2);
-    mpf_sub(s, s, t);
-    mpf_set_str(t, "13.15", 10);
-    mpf_mul(logx2, logx2, logx);
-    mpf_div(t, t, logx2);
-    mpf_sub(s, s, t);
-    mpf_set_str(t, "70.7", 10);
-    mpf_mul(logx2, logx2, logx);
-    mpf_div(t, t, logx2);
-    mpf_sub(s, s, t);
-    mpf_set_str(t, "458.7275", 10);
-    mpf_mul(logx2, logx2, logx);
-    mpf_div(t, t, logx2);
-    mpf_sub(s, s, t);
-    mpf_set_str(t, "3428.7225", 10);
-    mpf_mul(logx2, logx2, logx);
-    mpf_div(t, t, logx2);
-    mpf_sub(s, s, t);
-    mpf_div(x, x, s);
+  } else {
+    int rc = _li_bound(x, logx, s, t, prec, 0, assume_rh);
+    if (rc == 2) {
+      use_floor = 1;
+    } else if (!rc) { /* Axler 2017 1.3  https://arxiv.org/pdf/1703.08032.pdf */
+      mpf_set(s, logx);
+      mpf_sub_ui(s, s, 1);
+      mpf_ui_div(t, 1, logx);
+      mpf_sub(s, s, t);
+      mpf_set_str(t, "2.85", 10);
+      mpf_div(t, t, logx2);
+      mpf_sub(s, s, t);
+      mpf_set_str(t, "13.15", 10);
+      mpf_mul(logx2, logx2, logx);
+      mpf_div(t, t, logx2);
+      mpf_sub(s, s, t);
+      mpf_set_str(t, "70.7", 10);
+      mpf_mul(logx2, logx2, logx);
+      mpf_div(t, t, logx2);
+      mpf_sub(s, s, t);
+      mpf_set_str(t, "458.7275", 10);
+      mpf_mul(logx2, logx2, logx);
+      mpf_div(t, t, logx2);
+      mpf_sub(s, s, t);
+      mpf_set_str(t, "3428.7225", 10);
+      mpf_mul(logx2, logx2, logx);
+      mpf_div(t, t, logx2);
+      mpf_sub(s, s, t);
+      mpf_div(x, x, s);
+    }
   }
-  if (!mpf_integer_p(x)) mpf_add_ui(x, x, 1);  /* ceil */
+  /* Match MPU's floor for the conditional endpoints. */
+  if (!use_floor && !mpf_integer_p(x))
+    mpf_add_ui(x, x, 1);  /* ceil */
   mpz_set_f(pc,x);
   mpf_clear(logx2); mpf_clear(logx); mpf_clear(x); mpf_clear(t); mpf_clear(s);
 }
-void prime_count_upper(mpz_t pc, const mpz_t n)
+void prime_count_upper(mpz_t pc, const mpz_t n, int assume_rh)
 {
   mpf_t x, logx, logx2, t, s;
-  unsigned long bits = 7 + DIGS2BITS(mpz_sizeinbase(n,10));
+  unsigned long prec = mpz_sizeinbase(n,10) + 12;
+  unsigned long bits = DIGS2BITS(prec);
   unsigned long N = mpz_get_ui(n);
 
   if (mpz_cmp_ui(n, 1009) < 0)
@@ -2033,15 +2064,7 @@ void prime_count_upper(mpz_t pc, const mpz_t n)
     } else {
       li(x, x, 25);
     }
-  } else if (mpf_cmp_d(x, 5.5e25) < 0) { /* Büthe 2014 v3 7.2 1410.7015v3.pdf */
-    mpf_sqrt(t, x);                      /* Axler 2017 2.2    1703.08032.pdf */
-    mpf_mul(s, logx, t);
-    const_pi(t, 30);
-    mpf_mul_2exp(t, t, 3);
-    mpf_div(s, s, t);
-    li(t, x, 30);
-    mpf_add(x, t, s);
-  } else { /* Axler 2017 1.2  https://arxiv.org/pdf/1703.08032.pdf */
+  } else if (!_li_bound(x, logx, s, t, prec, 1, assume_rh)) { /* Axler 2017 1.2  https://arxiv.org/pdf/1703.08032.pdf */
     mpf_set(s, logx);
     mpf_sub_ui(s, s, 1);
     mpf_ui_div(t, 1, logx);

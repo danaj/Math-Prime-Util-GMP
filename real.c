@@ -18,6 +18,38 @@ static unsigned long precbits(mpf_t x, unsigned long prec, unsigned long add) {
 
 /*****************************************************************************/
 
+/* Round to significant digits, including for results smaller than one.
+ * Keep the usual .ddd and dddEexp formats and avoid expanding large powers. */
+static char* _str_sig(mpf_t f, unsigned long prec)
+{
+  char *out, *s;
+  mp_exp_t e;
+  unsigned long len;
+
+  if (!prec) prec = 1;
+  New(0, out, prec+32, char);
+  mpf_get_str(out, &e, 10, prec, f);
+  s = out + (out[0] == '-');
+  len = strlen(s);
+  memset(s+len, '0', prec-len);  /* mpf_get_str omits trailing zeros */
+  if (e < -9 || (e > 0 && (unsigned long)e >= prec+10)) {
+    sprintf(s+prec, "E%ld", (long)e - (long)prec);
+  } else if (e <= 0) {
+    memmove(s+1-e, s, prec);
+    s[0] = '.';
+    memset(s+1, '0', -e);
+    s[prec+1-e] = '\0';
+  } else if ((unsigned long)e < prec) {
+    memmove(s+e+1, s+e, prec-e);
+    s[e] = '.';
+    s[prec+1] = '\0';
+  } else {
+    memset(s+prec, '0', e-prec);
+    s[e] = '\0';
+  }
+  return out;
+}
+
 /* Put result into char with correct number of digits */
 static char* _str_real(mpf_t f, unsigned long prec) {
   char* out;
@@ -139,6 +171,9 @@ static void _borwein_d(unsigned long D) {
     mpz_add(sum, sum, t3);
     mpz_init_set(zeta_d[i], sum);
   }
+  /* Store d[k] - d[n] once for all the zeta values in a Gram sum. */
+  for (i = 0; i < n; i++)
+    mpz_sub(zeta_d[i], zeta_d[i], zeta_d[n]);
   mpz_clear(sum); mpz_clear(t3); mpz_clear(t2); mpz_clear(t1);
 }
 
@@ -244,8 +279,7 @@ static void _zeta(mpf_t z, mpf_t f, unsigned long prec)
         mpf_pow(term, tf, s);
       }
 
-      mpz_sub(t1, zeta_d[k], zeta_d[zeta_n]);
-      mpf_set_z(tf, t1);
+      mpf_set_z(tf, zeta_d[k]);
 
       mpf_div(term, tf, term);
 
@@ -293,69 +327,70 @@ static void _zetaint(mpf_t z, unsigned long s, unsigned long prec)
 
 static void _riemann_r(mpf_t r, mpf_t n, unsigned long prec)
 {
-  mpf_t logn, sum, term, part_term, tol, tf;
-  unsigned long k, bits = precbits(r, prec, 7);
+  mpf_t logn, sum, term, part_term, tf;
+  signed long e, elog, eterm;
+  unsigned long k, bits, tolbits;
+
+  if (mpf_cmp_ui(n, 1) == 0) { mpf_set_ui(r, 1); return; }
+  mpf_get_d_2exp(&e, n);
+
+  /* For L = log(x) > 0, 1 - 1/zeta(k+1) < 2^-k.  Thus the difference
+   * between the Gram and Ei series is at most exp(L/2), apart from the
+   * constant and log L.  Use li when that difference is negligible. */
+  if (e > 8.0 * (prec + 8.0)) {
+    li(r, n, prec);
+    return;
+  }
+
+  /* For x < 1, the absolute terms excluding the 1 sum to R(1/x)-1.
+   * Estimate the cancellation using the inverse-cubic term in log(1/x).
+   * This is a heuristic, especially near zeros of R. */
+  prec += 6;
+  if (e <= 0) {
+    double d = 1.0 - (double)e;
+    prec += 1 + (unsigned long)(d * 0.30103 + 2.0 * log10(d));
+  }
+  bits = precbits(r, prec, 16);
+  tolbits = DIGS2BITS(prec);
 
   mpf_init2(logn,      bits);
   mpf_init2(sum,       bits);
   mpf_init2(term,      bits);
   mpf_init2(part_term, bits);
-  mpf_init2(tol,       bits);
   mpf_init2(tf,        bits);
-
   mpf_log(logn, n);
-  mpf_set_ui(tol, 10);  mpf_pow_ui(tol, tol, prec);  mpf_ui_div(tol,1,tol);
-
-#if 1 /* Standard Gram Series */
+  mpf_get_d_2exp(&elog, logn);
   mpf_set_ui(part_term, 1);
   mpf_set_ui(sum, 1);
-  for (k = 1; k < 10000; k++) {
+
+  /* Standard Gram series.  The largest terms occur near |log(x)|. */
+  for (k = 1; ; k++) {
+    unsigned long zp = prec - 2;
     mpf_mul(part_term, part_term, logn);
     mpf_div_ui(part_term, part_term, k);
+    mpf_div_ui(term, part_term, k);
 
-    _zetaint(tf, k+1, prec+1);
-    mpf_mul_ui(tf, tf, k);
-    mpf_div(term, part_term, tf);
+    /* R(x) >= (x-1)/log(x) >= x/(2 log(x)) for x >= 2.  Small terms
+     * can use fewer digits of zeta without losing accuracy in the sum. */
+    if (e > 1) {
+      mpf_get_d_2exp(&eterm, term);
+      if (eterm < e-elog-2) {
+        unsigned long drop = (unsigned long)((e-elog-2-eterm)*0.30102);
+        zp = (drop < zp) ? zp-drop : 0;
+      }
+    }
+    if (k < 3.3219281 * zp) {
+      _zetaint(tf, k+1, zp);
+      mpf_div(term, term, tf);
+    }
     mpf_add(sum, sum, term);
-
     mpf_abs(term, term);
-    mpf_mul(tf, sum, tol);
+    mpf_abs(tf, sum);
+    mpf_div_2exp(tf, tf, tolbits);
     if (mpf_cmp(term, tf) <= 0) break;
   }
-#else  /* Accelerated (about half the number of terms needed) */
-  /* See:   http://mathworld.wolfram.com/GramSeries.html (5)
-   * Ramanujan's G (3) and its restatements (5) and (6) are equal,
-   * but G is only asymptotically equal to R (restated in (4) as per Gram).
-   * To avoid confusion we won't use this.  Too bad, as it can be 2x faster.
-   */
-  mpf_set(part_term, logn);
-  mpf_set_ui(sum, 0);
-  _zetaint(tf, 2, prec);
-  mpf_div(term, part_term, tf);
-  mpf_add(sum, sum, term);
-  for (k = 2; k < 1000000; k++) {
-    if (mpf_cmp(part_term, tol) <= 0) break;
-
-    mpf_mul(tf, logn, logn);
-    if (k < 32768) {
-      mpf_div_ui(tf, tf, (2*k-2) * (2*k-1));
-    } else {
-      mpf_div_ui(tf, tf, 2*k-2);  mpf_div_ui(tf, tf, 2*k-1);
-    }
-    mpf_mul(part_term, part_term, tf);
-
-    _zetaint(tf, 2*k, prec);
-    mpf_mul_ui(tf, tf, 2*k-1);
-    mpf_div(term, part_term, tf);
-    mpf_add(sum, sum, term);
-  }
-  mpf_mul_ui(sum, sum, 2);
-  mpf_add_ui(sum, sum, 1);
-#endif
-
   mpf_set(r, sum);
-
-  mpf_clear(tf); mpf_clear(tol); mpf_clear(part_term);
+  mpf_clear(tf); mpf_clear(part_term);
   mpf_clear(term); mpf_clear(sum); mpf_clear(logn);
 }
 
@@ -647,130 +682,98 @@ void free_float_constants(void) {
 
 /*****************     Exponential / Logarithmic Integral     *****************/
 
+/* li(x) = Ei(log x).  Both entry points allow r and x to alias.
+ * Compute Ei(t) directly so ei() need not round-trip through exp and log. */
+static void _ei(mpf_t r, mpf_t x, unsigned long prec, int is_li)
+{
+  mpf_t t, sum, term, f, tmp;
+  unsigned long k, bits, tolbits;
+  double d;
+  int asymptotic;
+
+  if (is_li) {
+    signed long e;
+    mpf_get_d_2exp(&e, x);
+    d = e * 0.69314718056;  /* within log(2) of log(x) */
+  } else {
+    d = mpf_get_d(x);
+  }
+  prec += 8;
+  asymptotic = fabs(d) > 3.0 * prec;
+  /* Use all the input precision near the logarithmic singularity of li
+   * and the positive zeros of li (1.45137...) and Ei (0.37251...). */
+  if (is_li ? (mpf_cmp_d(x,0.99) > 0 && mpf_cmp_d(x,1.46) < 0)
+            : (d > 0.37 && d < 0.38)) {
+    unsigned long xprec = BITS2DIGS(mpf_get_prec(x));
+    if (xprec > prec) prec = xprec;
+  }
+  /* For negative t the power series cancels from O(exp(-t)) down to
+   * O(exp(t)).  Allow 2 |t| / log(10) extra digits in that case. */
+  if (!asymptotic && d < 0)
+    prec += 2 + (unsigned long)(-d * 0.86859);
+  bits = 32 + DIGS2BITS(prec);
+  tolbits = DIGS2BITS(prec);
+  mpf_init2(t,    bits);
+  mpf_init2(sum,  bits);
+  mpf_init2(term, bits);
+  mpf_init2(f,    bits);
+  mpf_init2(tmp,  bits);
+  if (is_li) mpf_log(t, x);
+  else       mpf_set(t, x);
+
+  if (asymptotic) {
+    /* Ei(t) ~ exp(t)/t sum k!/t^k.  The cutoff above leaves room to
+     * reach the tolerance well before the least term at k ~ |t|. */
+    mpf_set_ui(sum, 1);
+    mpf_set_ui(term, 1);
+    mpf_ui_div(f, 1, t);
+    mpf_set_ui(tmp, 1);
+    mpf_div_2exp(tmp, tmp, tolbits);
+    for (k = 1; ; k++) {
+      mpf_mul(term, term, f);
+      mpf_mul_ui(term, term, k);
+      mpf_add(sum, sum, term);
+      mpf_abs(t, term);
+      if (mpf_cmp(t, tmp) <= 0) break;
+    }
+    if (is_li) mpf_set(tmp, x);
+    else       mpf_exp(tmp, x);
+    mpf_mul(sum, sum, f);
+    mpf_mul(r, sum, tmp);
+  } else {
+    /* Ei(t) = gamma + log|t| + sum t^k / (k k!). */
+    mpf_set_ui(f, 1);
+    for (k = 1; ; k++) {
+      mpf_mul(f, f, t);
+      mpf_div_ui(f, f, k);
+      mpf_div_ui(term, f, k);
+      mpf_add(sum, sum, term);
+      mpf_abs(term, term);
+      mpf_abs(tmp, sum);
+      mpf_div_2exp(tmp, tmp, tolbits);
+      if (mpf_cmp(term, tmp) <= 0) break;
+    }
+    mpf_abs(t, t);
+    mpf_log(tmp, t);
+    mpf_add(sum, sum, tmp);
+    const_euler(tmp, prec);
+    mpf_add(r, sum, tmp);
+  }
+
+  mpf_clear(tmp); mpf_clear(f); mpf_clear(term);
+  mpf_clear(sum); mpf_clear(t);
+}
+
 void li(mpf_t r, mpf_t n, unsigned long prec)
 {
-  mpz_t factorial;
-  mpf_t logn, sum, inner_sum, term, p, q, tol;
-  unsigned long j, k, bits = precbits(r, prec, 10);
-
-  if (mpz_sgn(n) <= 0) {
-    mpf_set_ui(r, 0);
-    return;
-  }
-  mpf_init2(logn,      bits);
-  mpf_log(logn, n);
-
-  mpf_init2(sum,       bits);
-  mpf_init2(inner_sum, bits);
-  mpf_init2(term,      bits);
-  mpf_init2(p,         bits);
-  mpf_init2(q,         bits);
-  mpf_init2(tol,       bits);
-
-  mpf_set_ui(tol, 10);  mpf_pow_ui(tol, tol, prec);  mpf_ui_div(tol,1,tol);
-
-  mpz_init_set_ui(factorial, 1);
-
-  mpf_set_si(p, -1);
-  for (j = 1, k = 0; j < 1000000; j++) {
-    mpz_mul_ui(factorial, factorial, j);
-    mpf_mul(p, p, logn);
-    mpf_neg(p, p);
-    for (; k <= (j - 1) / 2; k++) {
-      mpf_set_ui(q, 1);
-      mpf_div_ui(q, q, 2*k+1);
-      mpf_add(inner_sum, inner_sum, q);
-    }
-    mpf_set_z(q, factorial);
-    mpf_mul_2exp(q, q, j-1);
-    mpf_mul(term, p, inner_sum);
-    mpf_div(term, term, q);
-    mpf_add(sum, sum, term);
-
-    mpf_abs(term, term);
-    mpf_mul(q, sum, tol);
-    mpf_abs(q, q);
-    if (mpf_cmp(term, q) <= 0) break;
-  }
-  mpf_sqrt(q, n);
-  mpf_mul(r, sum, q);
-
-  mpf_abs(logn,logn);
-  mpf_log(q, logn);
-  mpf_add(r, r, q);
-
-  /* Find out roughly how many digits of C we need, then get it and add */
-  mpf_set(q, r);
-  for (k = prec; k > 100 && mpf_cmp_ui(q, 1024*1024) >= 0; k -= 6)
-    mpf_div_2exp(q, q, 20);
-  const_euler(q, k);
-  mpf_add(r, r, q);
-
-  mpz_clear(factorial);
-  mpf_clear(tol);
-  mpf_clear(q);
-  mpf_clear(p);
-  mpf_clear(term);
-  mpf_clear(inner_sum);
-  mpf_clear(sum);
-  mpf_clear(logn);
+  if (mpf_sgn(n) <= 0) { mpf_set_ui(r, 0); return; }
+  _ei(r, n, prec, 1);
 }
 
 void ei(mpf_t r, mpf_t x, unsigned long prec)
 {
-#if 0
-  #include <mpfr.h>
-  mpfr_t C, Cin;
-  mpfr_init2(C,    10+DIGS2BITS(prec));
-  mpfr_init2(Cin,  mpf_get_prec(x));
-  mpfr_set_f(Cin, x, MPFR_RNDN);
-  mpfr_eint(C, Cin, MPFR_RNDN);
-  mpfr_get_f(r, C, MPFR_RNDN);
-  mpfr_clear(Cin);
-  mpfr_clear(C);
-  return;
-#endif
-  if (mpf_sgn(x) > 0 && mpf_cmp_ui(x, 100) < 0) {
-    /* x > 0 only */
-    mpf_t factn, invn, term, sum, t, tol;
-    unsigned long n, bits = precbits(r, prec, 14);
-
-    mpf_init2(factn, bits);
-    mpf_init2(invn,  bits);
-    mpf_init2(term,  bits);
-    mpf_init2(sum,   bits);
-    mpf_init2(t,     bits);
-    mpf_init2(tol,   bits);
-
-    mpf_set_ui(tol, 10);  mpf_pow_ui(tol, tol, prec+4);  mpf_ui_div(tol,1,tol);
-    mpf_set(factn, x);
-
-    for (n = 2; n <= 1000000; n++) {
-      mpf_set_ui(t, n);
-      mpf_ui_div(invn, 1, t);
-      mpf_mul(t, x, invn);
-      mpf_mul(factn, factn, t);
-      mpf_mul(term, factn, invn);
-      mpf_add(sum, sum, term);
-
-      mpf_abs(term, term);
-      mpf_mul(t, sum, tol);
-      mpf_abs(t, t);
-      if (mpf_cmp(term, t) <= 0) break;
-    }
-    const_euler(t, prec+4);  mpf_add(sum, sum, t);
-    mpf_log(t, x);           mpf_add(sum, sum, t);
-    mpf_add(sum, sum, x);
-    mpf_set(r, sum);
-
-    mpf_clear(tol); mpf_clear(t); mpf_clear(sum);
-    mpf_clear(term); mpf_clear(invn); mpf_clear(factn);
-  } else {
-    mpf_exp(r, x);
-    li(r, r, prec+3);
-  }
+  _ei(r, x, prec, 0);
 }
-
 
 /***************************        Harmonic        ***************************/
 
@@ -1290,7 +1293,7 @@ char* riemannrreal(mpf_t r, unsigned long prec)
 {
   if (mpf_cmp_ui(r,0) <= 0) return 0;
   _riemann_r(r, r, prec);
-  return _str_real(r, prec);
+  return _str_sig(r, prec);
 }
 char* lambertwreal(mpf_t x, const char* str, unsigned long prec) {
   _lambertw(x, x, str, prec);
@@ -1301,13 +1304,13 @@ char* lireal(mpf_t r, unsigned long prec)
   if (mpf_cmp_ui(r,0) < 0) return 0;
   if (mpf_cmp_ui(r,1) == 0) return 0;
   li(r, r, prec);
-  return _str_real(r, prec);
+  return _str_sig(r, prec);
 }
 char* eireal(mpf_t r, unsigned long prec)
 {
   if (mpf_cmp_ui(r,0) == 0) return 0;
   ei(r, r, prec);
-  return _str_real(r, prec);
+  return _str_sig(r, prec);
 }
 #define DEFINE_REAL_1ARG(func, mfunc) \
   char* func(mpf_t r, unsigned long prec) { \
