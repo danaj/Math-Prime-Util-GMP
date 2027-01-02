@@ -164,6 +164,7 @@ my @perrint = (
   ["24708862470601", 2],
   ["102690901", 3],
 );
+my @bad_perrin = (-1, 4, '4294967296', '18446744073709551616', 0.5, '1x', '', "0\0");
 
 
 plan tests => 0 + 8
@@ -191,6 +192,7 @@ plan tests => 0 + 8
                 + 12  # Frobenius parameter and Khashin selection cases
                 + 3   # mrr with seed and neg bases
                 + 4  *scalar(@perrint)    # Perrin pseudoprime types
+                + 5 + scalar(@bad_perrin) # Perrin restriction validation
                 + 2   # Test for unusual single digit pseudoprimes
                 + 3   # Implicit base 2
                 + 6   # AES parameter edge cases
@@ -506,6 +508,19 @@ ok(!eval { miller_rabin_random(10007,-4); },   "MRR(10007,-4)");
 is(miller_rabin_random(123457,1000000), 1, "miller_rabin_random with excessive base number");
 
 ###### Perrin pseudoprimes
+is(is_perrin_pseudoprime(271441), 1, 'Perrin defaults to unrestricted');
+is(is_perrin_pseudoprime(271441, '-0'), 1, 'Perrin accepts signed zero');
+is(is_perrin_pseudoprime(271441, '+001'), 0, 'Perrin accepts a leading plus and zeros');
+for my $r (@bad_perrin) {
+  my $label = $r =~ /\0/ ? 'with an embedded NUL' : "'$r'";
+  eval { is_perrin_pseudoprime(271441, $r) };
+  like($@, qr/restriction/i, "Perrin rejects restriction $label");
+}
+eval { is_perrin_pseudoprime(271441, undef) };
+like($@, qr/defined/i, 'Perrin rejects an undefined restriction');
+eval { is_perrin_pseudoprime(2, 4) };
+like($@, qr/restriction/i, 'Perrin checks the restriction before returning for small n');
+
 for my $pdata (@perrint) {
   my($n, $is) = @$pdata;
   my @name = ('unresticted', 'minimal restricted', 'Adams/Shanks', 'Grantham');

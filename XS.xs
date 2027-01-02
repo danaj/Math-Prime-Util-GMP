@@ -449,12 +449,27 @@ is_prime(IN char* strn)
   OUTPUT:
     RETVAL
 
-int is_perrin_pseudoprime(IN char* strn, IN int type = 0)
+int is_perrin_pseudoprime(IN char* strn, IN SV* svtype = 0)
   PREINIT:
     mpz_t n;
+    int type = 0;
   CODE:
+    if (items > 1) {
+      STRLEN len;
+      const char *s;
+      if (!SvOK(svtype) && !SvGMAGICAL(svtype))
+        croak("is_perrin_pseudoprime: restriction must be defined");
+      s = SvPV(svtype, len);
+      validate_integer_string("restriction", s, IFLAG_NONNEG);
+      /* Check the decimal value before any narrowing conversion. */
+      if (*s == '+' || *s == '-') { s++; len--; }
+      while (len > 1 && *s == '0') { s++; len--; }
+      if (len != 1 || *s < '0' || *s > '3')
+        croak("is_perrin_pseudoprime: restriction must be between 0 and 3");
+      type = *s - '0';
+    }
     PRIMALITY_START("is_perrin_pseudoprime", 1, 0);
-    RETVAL = is_perrin_pseudoprime(n, type);  /* Restricted or not */
+    RETVAL = is_perrin_pseudoprime(n, type);
     mpz_clear(n);
   OUTPUT:
     RETVAL

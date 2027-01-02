@@ -612,7 +612,8 @@ combined tests like L</is_bpsw_prime>,
 L</is_frobenius_underwood_pseudoprime>, and
 L</is_frobenius_khashin_pseudoprime>.
 
-An optional second argument C<r> indicates whether to run additional tests.
+The optional second argument C<r> must be an integer from 0 through 3.
+The default C<r=0> selects the unrestricted test.
 With C<r=1>, C<P(-n) = -1 mod n> is also verified, creating the
 "minimal restricted" test.
 With C<r=2>, the full signature is also tested using the Adams and Shanks (1982)

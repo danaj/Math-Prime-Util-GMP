@@ -11,6 +11,9 @@ Revision history for Perl module Math::Prime::Util::GMP
 
     [FIXES]
 
+    - Validate the optional restriction for is_perrin_pseudoprime before
+      converting it to a C int.  Large values could wrap to a valid mode.
+
     - Fix riemannr truncation for large inputs and cancellation below 1.
       Return significant digits for small li, ei, and riemannr results.
       Improve accuracy near the zeros of li and ei.
