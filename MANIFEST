@@ -57,6 +57,8 @@ poly.h
 poly.c
 powerfree.h
 powerfree.c
+sieve_linear_forms.h
+sieve_linear_forms.c
 random_prime.h
 random_prime.c
 real.h
@@ -113,6 +115,7 @@ t/26-roots.t
 t/26-znlog.t
 t/26-smooth.t
 t/27-clusters.t
+t/27-linearforms.t
 t/28-randomprime.t
 t/28-rand.t
 t/28-urandom.t

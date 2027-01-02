@@ -50,7 +50,8 @@ WriteMakefile1(
                     'isaac.o '          .
                     'random_prime.o '   .
                     'perfect_powers.o ' .
-                    'powerfree.o',
+                    'powerfree.o '      .
+                    'sieve_linear_forms.o',
     LIBS         => ['-lgmp -lm'],
 
     TEST_REQUIRES=> {

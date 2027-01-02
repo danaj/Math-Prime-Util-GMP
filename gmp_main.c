@@ -12,6 +12,7 @@
 #include "factor.h"
 #include "real.h"
 #include "random_prime.h"
+#include "sieve_linear_forms.h"
 
 #define FUNC_mpz_logn 1
 #include "utility.h"
@@ -65,6 +66,7 @@ void _GMP_destroy(void)
 
 void _GMP_memfree(void)
 {
+  sieve_linear_forms_free_cache();
   free_float_constants();
   destroy_ecpp_gcds();
   free_borwein_zeta();
